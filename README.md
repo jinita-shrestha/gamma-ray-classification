@@ -48,5 +48,4 @@ The MAGIC telescope records particle showers in the atmosphere. Most are backgro
 R: `MASS`, `class`, `e1071`, `glmnet`, `tree`, `randomForest`, `gbm`
 
 ## Files
-- `analysis.Rmd`: full code
-- `report.pdf`: final report
+- `DataMining_Report.Rmd`: full code and final report
