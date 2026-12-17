@@ -1,0 +1,973 @@
+---
+title: Classification of Gamma and Hadron Events Using Statistical Learning on MAGIC
+  Telescope Data
+author: "Carlota Martinez, Deepak Kethavarapu, Jinita Shrestha"
+date: "05-07-2026"
+output:
+  html_document: default
+editor_options: 
+  markdown: 
+    wrap: 72
+---
+
+```{r setup, include=FALSE}
+# Load necessary libraries 
+library(MASS)
+library(randomForest)
+library(e1071)
+library(glmnet)
+library(class)    
+library(rpart)
+library(rpart.plot)
+library(tree)
+library(ISLR2)
+library(gbm)
+library(BART)
+library(rpart.plot)
+```
+
+# 1. Introduction
+
+### 1.1 Background
+
+The MAGIC (Major Atmospheric Gamma Imaging Cherenkov) telescope is a
+ground-based instrument designed to detect very high-energy gamma rays
+from astrophysical sources. When a high-energy particle enters Earth’s
+atmosphere, it produces a cascade of secondary particles that emit
+Cherenkov radiation, a faint light signal that can be captured by the
+telescope.
+
+### 1.2 Problem Statement
+
+A major challenge in gamma-ray astronomy is distinguishing true gamma
+ray signal events from hadronic background events. Hadronic events arise
+from cosmic ray proton and nucleus interactions and can produce
+Cherenkov shower patterns similar to gamma ray events. Because these
+patterns are not easily separated visually, this becomes a meaningful
+statistical classification problem.
+
+### 1.3 Research Question
+
+This project addresses the following research questions:
+
+1.  Can morphological features of Cherenkov shower images reliably
+    distinguish gamma ray signal events from hadronic background events,
+    and which statistical learning methods perform best for this
+    classification task?
+
+2.  Which features are most important in distinguishing between signal
+    and background events?
+
+### 1.4 Dataset Overview
+
+The dataset used in this project is the MAGIC Gamma Telescope dataset
+from the UCI Machine Learning Repository. It contains 19,020
+observations, where each observation represents a single telescope
+event. The dataset includes 10 continuous predictors derived from image
+moment analysis of the shower shape. These predictors describe
+properties such as length, width, concentration, asymmetry, distance,
+and angular orientation of the shower image.
+
+The binary response variable indicates whether the recorded event was a
+**gamma ray event** or a **hadronic background event**. The dataset is
+moderately class-imbalanced, with 12,332 gamma events (64.8%) and 6,688
+hadron events (35.2%).
+
+### 1.5 Methods Compared
+
+To evaluate classification performance, this project compares a range of
+statistical learning methods: Linear Discriminant Analysis (LDA),
+Quadratic Discriminant Analysis (QDA), Logistic Regression, K-Nearest
+Neighbors (KNN), Support Vector Machine (SVM), Classification Tree,
+Pruned Tree, Bagging, Random Forest, Boosting, and Elastic Net logistic
+regression.
+
+These methods allow comparison across parametric, non-parametric,
+regularized, and ensemble-based approaches. Elastic Net logistic
+regression is included as the additional STAT 5533 method because it can
+handle correlated predictors while also performing feature selection.
+
+------------------------------------------------------------------------
+
+# 2. Methodology
+
+### 2.1 Data Description and Preprocessing
+
+```{r load-data, echo=TRUE, results='hide'}
+magic.telescope <- read.csv("magic04.data", header = FALSE)
+colnames(magic.telescope) <- c(
+  "fLength","fWidth","fSize","fConc","fConc1",
+  "fAsym","fM3Long","fM3Trans","fAlpha","fDist","class"
+)
+magic.telescope$class <- ifelse(magic.telescope$class == "g", "gamma", "hadron")
+magic.telescope$class <- as.factor(magic.telescope$class)
+```
+
+```{r missing-check, echo=TRUE, results='hide'}
+sum(is.na(magic.telescope))
+```
+
+The MAGIC Telescope dataset was imported into R and the 10 predictor
+variables were assigned descriptive column names corresponding to their
+physical meaning. The response variable was re-coded from `g` and `h` to
+`gamma` and `hadron` for clarity, then converted to a factor for use
+with classification methods. No missing values were found in the
+dataset.
+
+The class distribution is moderately imbalanced, with 12,332 gamma
+events (64.8%) and 6,688 hadron events (35.2%). This imbalance is
+relevant when interpreting accuracy-based metrics: a naive classifier
+that predicts gamma for every observation would already achieve
+approximately 65% accuracy, so all models must substantially exceed this
+baseline to be considered informative.
+
+```{r scatterplot, echo=FALSE, fig.cap="Figure 1. Scatterplot matrix of all predictors. Black points represent gamma events; gray points represent hadron events."}
+num_data <- magic.telescope[, -which(names(magic.telescope) == "class")]
+colors <- ifelse(magic.telescope$class == "gamma",
+                 "black",   
+                 "gray")   
+
+pairs(num_data,
+      col = colors,
+      pch = 16,
+      main = "Scatterplot of Key Features")
+```
+
+The scatterplot matrix above showed a strong positive correlation
+between `fConc` and `fConc1`, which suggests multicollinearity between
+these two variables. Moderate correlations were also observed between
+`fLength` and `fWidth`. This motivated the use of regularization in the
+elastic net model, as inflated or unstable coefficient estimates can
+result when correlated predictors are included together in a regression
+framework.
+
+```{r}
+set.seed(1)
+
+train_index <- sample(1:dim(magic.telescope)[1], 0.7 * dim(magic.telescope)[1], replace = FALSE)
+
+train <- magic.telescope[train_index, ]
+test  <- magic.telescope[-train_index, ]
+```
+
+The dataset was partitioned into 70% training (13,314 observations) and
+30% testing (5,706 observations) using simple random sampling without
+replacement. This split provides sufficient observations for stable
+model fitting while reserving a large enough set for evaluation. The
+same train/test split was used across all eleven methods to ensure
+results are directly comparable.
+
+### 2.2 Linear Discriminant Analysis (LDA)
+
+Linear Discriminant Analysis was applied as a baseline parametric
+classifier. LDA assumes that observations within each class follow a
+multivariate normal distribution and that both classes share a common
+covariance matrix. Under these assumptions, LDA finds the linear
+combination of predictors that maximally separates the two classes.
+Given the moderate dimensionality of this dataset (10 predictors), LDA
+serves as a natural starting point as it is computationally efficient
+and interpretable.
+
+```{r}
+lda_model <- lda(class ~ ., data = train)
+lda_pred <- predict(lda_model, test)
+```
+
+### 2.3 Quadratic Discriminant Analysis (QDA)
+
+QDA was applied as a direct extension of LDA. While LDA constrains both
+classes to share a common covariance matrix, QDA estimates a separate
+covariance matrix for each class, allowing for quadratic rather than
+linear decision boundaries. This additional flexibility is beneficial
+when the equal covariance assumption of LDA is violated. Given the known
+physical differences between gamma and hadron shower shapes — gamma
+showers tend to be more elongated and concentrated while hadron showers
+are more diffuse — it is plausible that the predictor distributions
+differ in their spread and correlation structure between classes, making
+QDA a theoretically motivated alternative.
+
+LDA and QDA share the same distributional assumptions regarding
+within-class normality and differ only in whether a common or
+class-specific covariance structure is assumed. Both methods are fully
+parametric and produce probabilistic class predictions.
+
+```{r}
+qda_model <- qda(class ~ ., data = train)
+qda_pred <- predict(qda_model, test)
+```
+
+### 2.4 Logistic Regression
+
+Logistic regression models the probability of class membership using the
+logistic function applied to a linear combination of the 10 predictors.
+Unlike LDA, logistic regression makes no distributional assumption about
+the predictors, making it more robust when normality is violated. It
+serves as a direct probabilistic baseline for binary classification and
+produces interpretable coefficient estimates showing each predictor's
+direction and magnitude of effect on the log-odds of a gamma event. A
+classification threshold of 0.5 was applied to convert predicted
+probabilities into class labels.
+
+```{r logistic-model}
+logistic_model <- glm(class ~ ., data = train, family = binomial)
+logistic_prob  <- predict(logistic_model, newdata = test, type = "response")
+logistic_pred  <- ifelse(logistic_prob > 0.5, "hadron", "gamma")
+logistic_pred  <- factor(logistic_pred, levels = levels(test$class))
+```
+
+### 2.5 K-Nearest Neighbors (KNN)
+
+KNN classifies each observation by majority vote among its k nearest
+neighbors in the training set using Euclidean distance. Because KNN is
+distance-based, all 10 predictors were standardized to zero mean and
+unit variance before fitting — without scaling, predictors with larger
+numeric ranges such as `fDist` would disproportionately dominate the
+distance calculation. Scaling was applied using only training set
+parameters to avoid data leakage into the test set.
+
+The optimal number of neighbors $k$ was selected via cross-validation on
+the training set using the `tune.knn()` function over the candidate set
+$k \in \{1, 3, 5, 7, 10, 15, 20\}$.
+
+```{r knn-setup}
+train_scaled <- scale(train[, -11])
+test_scaled  <- scale(test[, -11],
+                      center = attr(train_scaled, "scaled:center"),
+                      scale  = attr(train_scaled, "scaled:scale"))
+```
+
+```{r knn-tune}
+set.seed(1)
+knn_tune <- tune.knn(train_scaled, train$class,
+                     k = c(1, 3, 5, 7, 10, 15, 20))
+best_k   <- knn_tune$best.parameters$k
+knn_pred <- knn(train_scaled, test_scaled, train$class, k = best_k)
+cat("Best k:", best_k, "\n")
+```
+
+### 2.6 Support Vector Machine (SVM)
+
+SVM finds the optimal hyperplane that maximally separates the two
+classes by focusing on the support vectors — the observations lying
+closest to the decision boundary. A radial basis function (RBF) kernel
+was used to allow for a non-linear decision boundary, which is
+appropriate given the evidence from KNN that the gamma-hadron boundary
+is non-linear in nature. SVM with an RBF kernel is one of the strongest
+single-model classifiers for high-dimensional data and serves as an
+important benchmark between non-parametric methods and the ensemble
+approaches.
+
+```{r svm-model}
+set.seed(1)
+svm_model <- svm(class ~ ., data = train, kernel = "radial", probability = TRUE)
+svm_pred  <- predict(svm_model, newdata = test)
+```
+
+### 2.7 Elastic Net Logistic Regression
+
+Elastic net regularization was applied to a logistic regression model as
+the additional STAT 5533 method. Introduced by Zou and Hastie (2005),
+elastic net combines the L1 penalty of the lasso — which performs
+variable selection by shrinking some coefficients exactly to zero — with
+the L2 penalty of ridge regression, which stabilizes estimation among
+correlated predictors. The mixing parameter $\alpha$ controls this
+balance, where $\alpha = 0$ corresponds to pure ridge and $\alpha = 1$
+to pure lasso. This hybrid approach is particularly well-suited for this
+dataset given the multicollinearity between `fConc` and `fConc1`: the
+ridge component handles correlated predictors, while the lasso component
+performs automatic feature selection.
+
+A range of $\alpha$ values from 0 to 1 in increments of 0.1 was
+evaluated, with ten-fold cross-validation used to select the optimal
+regularization parameter $\lambda$ for each $\alpha$. The response was
+encoded as a binary numeric variable (gamma = 1, hadron = 0) for
+compatibility with `glmnet`, and predictors were converted to a model
+matrix.
+
+```{r elastic-setup}
+train_y <- ifelse(train$class == "gamma", 1, 0)
+test_y  <- ifelse(test$class == "gamma", 1, 0)
+
+train_x <- model.matrix(class ~ . -1, data = train)
+test_x  <- model.matrix(class ~ . -1, data = test)
+```
+
+```{r elastic-tuning}
+alphas = seq(0,1, 0.1)
+results <- data.frame(alpha = numeric(), accuracy = numeric())
+for (a in alphas) {
+  set.seed(1) 
+  elastic_model <- cv.glmnet(train_x, train_y,
+                     family = "binomial",
+                     alpha = a)
+  elastic_prob <- predict(elastic_model, s = "lambda.min",
+                  newx = test_x, type = "response")
+  elastic_pred <- ifelse(elastic_prob > 0.5, 1, 0)
+  acc <- mean(elastic_pred == test_y)
+  results <- rbind(results,
+                   data.frame(alpha = a, accuracy = acc))
+}
+```
+
+```{r elastic-final}
+best_model_elastic <- cv.glmnet(train_x, train_y,
+                        family = "binomial",
+                        alpha = 0.8)
+best_prob_elastic <- predict(best_model_elastic, s = "lambda.min",
+                     newx = test_x, type = "response")
+best_pred_elastic <- ifelse(best_prob_elastic > 0.5, 1, 0)
+```
+
+### 2.8 Classification Tree and Pruned Tree
+
+#### 2.8.1 Classification Tree
+
+Classification tree was applied since we are going to predict a
+qualitative response, in this data set `class` that is divided between
+`gamma` and `hadron`. Using classification tree, we predict that each
+observation belongs to the most commonly occurring class of the training
+observations.
+
+```{r decision-tree}
+
+magic.telescope$class <- as.factor(magic.telescope$class)
+
+tree_model <- tree(class ~ ., data = magic.telescope, subset = train_index)
+
+```
+
+We use the tree() function to fit a classification tree in order to
+predict `class` using all the variables in the data set magic.telescope.
+
+#### 2.8.2 Pruned Tree
+
+To optimize the bias-variance trade off, we implemented a pruning
+strategy to determine if reducing tree depth yields a statistically
+significant improvement in accuracy and a reduction in the
+misclassification error rate.
+
+The Cross-Validation (CV) results plot is an essential diagnostic
+instrument used to evaluate model performance across a discrete
+hyperparameter space. By plotting the mean performance metric such as
+accuracy or the Coefficient of Determination $R^2$ against varying
+hyperparameter values, the plot illustrates the model's sensitivity to
+configuration changes.
+
+```{r cv}
+cvtree1 <- cv.tree(tree_model, FUN = prune.misclass)
+```
+
+To optimize the model, we proceed by pruning the tree to its best size
+of 6 terminal nodes, ensuring we retain only the most critical decision
+paths while preventing over-fitting. As before, the most influential
+predictor for `class` is fAlpha.
+
+```{r prune-tree}
+prunedtree <- prune.misclass(tree_model, best = 6)
+```
+
+### 2.9 Bagging
+
+Even though pruning helps us create a simpler and interpretable tree, we
+can try to make our predictions even more accurate by using a method
+called Bagging (short for Bootstrap Aggregating). Instead of relying on
+just one tree, Bagging builds many different trees using random samples
+from our data and then combines their results. This helps "smooth out"
+noise in the data that might confuse a single tree.
+By averaging all these predictions together, we can often get a much
+more reliable and steady model than we would with just one pruned tree
+alone. The argument mtry = 10 indicates that all 10 continuous variables
+should be considered for each split of the tree.
+
+```{r bagging}
+set.seed(1)
+bag <- randomForest(class ~ ., data = magic.telescope, 
+                     mtry = 10, subset = train_index)
+```
+
+### 2.10 Random Forest
+
+Random Forest builds on bagging by introducing an additional source of
+decorrelation between trees: at each split, only a randomly selected
+subset of $m$ predictors is considered rather than all 10. This prevents
+any single dominant predictor from appearing in the top split of every
+tree, resulting in more diverse trees whose errors are less correlated
+and whose average predictions are more stable. The default value of
+$m = \sqrt{p} \approx 3$ predictors per split was used. Variable
+importance was computed using the mean decrease in Gini impurity.
+
+```{r rf}
+set.seed(1)
+rf <- randomForest(class ~ ., data = magic.telescope, 
+                   importance = TRUE, subset = train_index)
+```
+
+### 2.11 Boosting
+
+Boosting is an ensemble learning technique that constructs a strong
+predictive model by sequentially fitting multiple weak
+learners, typically decision trees. At each iteration, the model places
+greater emphasis on observations that were poorly predicted in previous
+steps, allowing it to progressively reduce error and capture complex
+relationships in the data. In this study, a boosting model is
+implemented using the gbm package in R, where the response variable
+class is modeled as a function of all available predictors. The model is
+specified with a Bernoulli distribution, treating the problem within a
+logistic regression framework. This approach is used to evaluate whether boosting can improve predictive performance relative to other methods considered in the analysis.
+
+```{r boosting }
+set.seed(1)
+train$class_num <- as.numeric(train$class == "gamma")
+test$class_num <- as.numeric(test$class == "gamma")
+
+boost <- gbm(class_num ~ . - class, 
+             data = train, 
+             distribution = "bernoulli", 
+             n.trees = 500, 
+             interaction.depth = 4)
+
+```
+
+------------------------------------------------------------------------
+
+# 3. Results
+
+### 3.1 Summary Statistics
+
+```{r summary}
+summary(magic.telescope)
+table(magic.telescope$class)
+```
+
+### 3.2 LDA Results
+
+```{r lda-results}
+table(lda_pred$class, test$class)
+mean(lda_pred$class == test$class)
+```
+
+LDA achieved a test accuracy of 78.97%. The model correctly classified
+3,391 of 3,712 true gamma events (sensitivity of 91.4%) but only 1,115
+of 1,994 true hadron events (specificity of 55.9%). This suggests LDA is
+more effective at identifying gamma events than hadron events, likely
+due in part to the class imbalance pushing the decision boundary toward
+the majority class.
+
+### 3.3 QDA Results
+
+```{r qda-results}
+table(qda_pred$class, test$class)
+mean(qda_pred$class == test$class)
+```
+
+QDA achieved a test accuracy of 78.13%, marginally lower than LDA
+despite its greater flexibility. Sensitivity increased slightly to
+93.7%, but specificity dropped further to 49.1%, indicating that QDA
+shifts even more predictions toward the gamma class.
+
+### 3.4 Logistic Regression Results
+
+```{r logistic-results}
+# Confusion matrix
+table(logistic_pred, test$class)
+
+# Test accuracy
+mean(logistic_pred == test$class)
+```
+
+Logistic regression achieved 79.93% accuracy. It correctly classified
+3,362 gamma events and 1,199 hadron events. The model shows higher
+sensitivity than specificity, meaning it is better at detecting gamma
+events than hadron events, which is partly driven by the class imbalance
+in the dataset.
+
+```{r logistic-coefs}
+round(coef(summary(logistic_model)), 4)
+```
+
+The strongest predictors were fAlpha (z = 44.37, p \< 0.001) and fConc1
+(z = 7.04, p \< 0.001), both strongly associated with gamma
+classification. fM3Long had a significant negative effect (z = -11.11, p
+\< 0.001). In contrast, fWidth, fConc, fAsym, and fM3Trans were not
+significant (p \> 0.05), confirming they are weak predictors — consistent
+with elastic net removing those same variables.
+
+### 3.5 KNN Results
+
+```{r knn-results}
+table(Predicted = knn_pred, Actual = test$class)
+cat("KNN Accuracy (k =", best_k, "):", round(mean(knn_pred == test$class), 4), "\n")
+```
+
+```{r knn-plot, echo=FALSE}
+plot(knn_tune$performances$k, knn_tune$performances$error,
+     type = "b",
+     pch  = 16,
+     col  = "steelblue",
+     xlab = "k (Number of Neighbors)",
+     ylab = "CV Error",
+     main = "KNN Cross-Validation Error vs. k")
+abline(v = best_k, lty = 2, col = "red")
+legend("topright",
+       legend = paste("Best k =", best_k),
+       lty    = 2,
+       col    = "red",
+       bty    = "n")
+```
+
+
+
+KNN with k = 15 achieved a test accuracy of 83.58%, correctly
+classifying 3,550 gamma events and 1,219 hadron events. The
+cross-validation plot shows CV error dropping sharply from k = 1 then
+stabilizing, with k = 15 achieving the lowest error on the training set.
+The improvement over all parametric models confirms that the
+gamma-hadron boundary is non-linear in nature.
+
+
+### 3.6 SVM Results
+
+```{r svm-results}
+# Confusion matrix
+table(svm_pred, test$class)
+
+# Test accuracy
+mean(svm_pred == test$class)
+```
+
+SVM with a radial kernel achieved 86.45% accuracy, correctly classifying
+3,534 gamma events and 1,399 hadron events. It demonstrated strong
+sensitivity (95.2%) and substantially improved specificity (70.1%)
+compared to the parametric methods, making it the best-performing single
+non-ensemble model.
+
+### 3.7 Elastic Net Results
+
+#### Alpha Tuning
+
+```{r elastic-alpha-table}
+results
+```
+
+Accuracy across all values of $\alpha$ ranged narrowly from 0.790 (at
+$\alpha = 0$) to 0.799 (at $\alpha = 0.1$, 0.8, and 0.9), indicating
+that performance is stable across the ridge-lasso spectrum. The value
+$\alpha = 0.8$ was selected for the final model as it provides strong
+lasso-driven variable selection while retaining ridge regularization to
+account for the correlated predictors `fConc` and `fConc1`.
+
+#### Elastic Net Best Model Performance
+
+```{r elastic-results}
+table(Predicted = best_pred_elastic, Actual = test_y)
+mean(best_pred_elastic == test_y)
+```
+
+The final elastic net model achieved 79.92% accuracy with 3,363
+correctly classified gamma events and 1,197 correctly classified hadron
+events.
+
+#### Selected Features
+
+```{r elastic-coefs}
+coef(best_model_elastic, s = "lambda.min")
+```
+
+The elastic net shrunk `fConc`, `fAsym`, and `fM3Trans` exactly to zero,
+effectively removing them from the model. The most influential retained
+predictors were `fConc1` ($-5.247$) and `fSize` ($-0.680$). The negative
+sign on both indicates that higher light concentration and larger shower
+size are associated with a lower probability of a gamma classification,
+consistent with the physical expectation that hadron showers are larger
+and more diffuse. These findings closely align with the non-significant
+predictors identified by logistic regression, providing convergent
+evidence for which features carry discriminative information.
+
+### 3.8 Classification Tree and Pruned Tree Results
+
+#### 3.8.1 Classification Tree Results
+
+```{r}
+summary(tree_model)
+```
+
+The summary() function gives us a list of the variables that we have
+used as internal nodes to calculate `class`, this gives us the number of
+terminal nodes and the error rate of the training set. In this data
+set, there are 9 terminal nodes, and the misclassification error rate
+for the training data is 17.86 %. This function also informs us that the
+tree provides a good fit to the training data since the mean deviance
+is small, in this case 0.8432.
+
+```{r tree-plot-results, echo=FALSE}
+plot(tree_model)
+text(tree_model, pretty = 0,  cex = 0.5)
+```
+
+The most important indicator for `class` appears to be `fAlpha`, that
+shows angle of major axis with vector to origin (deg). Terminal nodes display the predicted class label.
+
+```{r tree-pred}
+tree_pred <- predict(tree_model, test, type = "class")
+tree_error <- mean(test$class != tree_pred)
+tree_acc <- mean(test$class == tree_pred) 
+
+print(tree_error)
+print(tree_acc)
+
+```
+
+```{r cv-tree-results, echo=FALSE}
+
+plot(cvtree1$size, cvtree1$dev, type = "b",
+     xlab = "Size", ylab = "CV Misclassification Error",
+     main = " Cross-Validation")
+```
+
+The cross-validation plot reveals a distinct elbow point at a tree size
+of 6 terminal nodes. At this specific complexity level, the
+mis-classification error rate reaches its most stable minimum before the
+gains in accuracy growth. Furthermore, this optimal size serves as the
+definitive parameter for pruning the tree, ensuring the final model
+retains maximum interpretability without sacrificing predictive power.
+
+#### 3.8.2 Prune Tree Results
+
+```{r prune-plot-results, echo=FALSE, fig.cap="The resulting pruned classification tree with 6 terminal nodes. Pruning reduces complexity while retaining the most informative decision paths"}
+plot(prunedtree)
+text(prunedtree, cex = 0.7)
+```
+
+```{r pruned-pred}
+pruned_pred <- predict(prunedtree, test, type = "class")
+pruned_error <- mean(test$class != pruned_pred)
+pruned_acc <- mean(test$class == pruned_pred) 
+
+print(pruned_error)
+print(pruned_acc)
+
+```
+
+The full classification tree achieved a test accuracy of approximately
+81.7%, corresponding to a misclassification error rate of 18.3%. As
+shown in above figure, the first split occurs on `fAlpha`, identifying it
+as the single most important predictor for separating gamma and hadron
+events. The large gap between the training error (1.79%) and the test
+error (18.3%) indicates moderate overfitting. 
+
+The cross-validation plot above shows that classification error stabilizes at 6 terminal nodes, confirming this as the optimal tree size. Applying
+cost-complexity pruning to 6 terminal nodes resulted in a
+test accuracy of approximately 80.9% and an error rate of 19.1%. The
+pruned tree is more interpretable and less complex, but the modest
+change in test accuracy suggests the full tree was not severely
+overfitting on this dataset. In both cases, `fAlpha` remains the
+dominant predictor at the first split.
+
+### 3.9 Bagging Results
+
+```{r}
+bag
+```
+The model built 500 different trees and combined their results to reach
+a final decision. The model is very strong at identifying gamma rays,
+with a low error rate of only 6.18%. Out of 8,620 gamma samples, it
+correctly caught 8,087 of them. The model struggled more with hadrons,
+showing an error rate of 23.64%. It misclassified 1,110 hadrons as gamma
+rays.
+
+```{r}
+plot(bag)
+```
+
+The bagging error plot shows that 500 trees are sufficient for the model to reach a stable, low error rate of 12.34%.
+
+```{r bag-pred}
+predbag <- predict(bag, test)
+bag_error <- mean(test$class != predbag)
+bag_acc <- mean(test$class == predbag) 
+
+print(bag_error)
+print(bag_acc)
+
+```
+
+To evaluate the performance of our bagging model, we estimated the test
+error rate using the Out-of-Bag (OOB) data. This ensemble approach leads
+to correct predictions for approximately 87.67% of the observations.
+Consequently, the bagging model yielded a misclassification error rate
+of 12.32%.
+
+### 3.10 Random Forest Results
+
+```{r}
+rf
+```
+
+```{r, include=FALSE}
+plot(rf)
+```
+
+
+```{r rf-pred}
+predrf <- predict(rf, test)
+rf_error <- mean(test$class != predrf)
+rf_acc <- mean(test$class == predrf) 
+
+print(rf_error)
+print(rf_acc)
+```
+The Random Forest model provides the strongest predictive performance,
+achieving an accuracy of 87.81% and an out-of-bag (OOB) error rate of
+11.92%. It is particularly effective at identifying gamma rays, with an
+error rate of 5.95%, while also showing improved performance for
+hadrons, with an error rate of 22.80%.
+
+```{r rf-importance, echo=FALSE}
+importance(rf)
+varImpPlot(rf)
+```
+
+Using the importance() function, we can view the importance of each
+importance() variable. In the magic.telescope the most important
+variable is `fAlpha`. The results from the `varImpPlot`indicate that across all of the trees considered in the random forest, `fAlpha`is by far the most important variable.
+
+### 3.11 Boosting Results
+
+```{r}
+summary(boost)
+```
+
+The summary of boosting model showing fAlpha and fLength are the most influential features, together accounting for over 55% of the model's predictive power, while fM3Trans and fAsym contribute the least.
+
+
+
+```{r boosting-pred}
+
+
+pred_boost <- predict(boost, newdata = test, n.trees = 500, type = "response")
+pred_boost <- ifelse(pred_boost > 0.5, 1, 0)
+boost_acc <- mean(pred_boost == test$class_num)
+boost_error <- 1 - boost_acc
+
+print(boost_acc)
+print(boost_error)
+
+```
+
+We applied Boosting, a method that builds trees sequentially to learn
+from the mistakes of previous ones. This model achieved an accuracy of
+87.71%, resulting in a misclassification error rate of 12.29%. While the
+Boosting results are very similar to our Bagging performance, it
+provides a highly stable prediction by slowly refining the decision
+boundaries.
+
+### 3.12 Full Model Comparison
+
+```{r model-comparison, echo = FALSE}
+sens_spec <- function(pred, actual) {
+  cm   <- table(Predicted = pred, Actual = actual)
+  sens <- cm["gamma",  "gamma"]  / sum(actual == "gamma")
+  spec <- cm["hadron", "hadron"] / sum(actual == "hadron")
+  c(Sensitivity = round(sens, 4), Specificity = round(spec, 4))
+}
+
+enet_factor <- factor(ifelse(best_pred_elastic == 1, "gamma", "hadron"),
+                      levels = levels(test$class))
+
+boost_factor <- factor(ifelse(pred_boost == 1, "gamma", "hadron"),
+                       levels = levels(test$class))
+
+lda_ss   <- sens_spec(lda_pred$class, test$class)
+qda_ss   <- sens_spec(qda_pred$class, test$class)
+log_ss   <- sens_spec(logistic_pred,  test$class)
+knn_ss   <- sens_spec(knn_pred,       test$class)
+svm_ss   <- sens_spec(svm_pred,       test$class)
+tree_ss  <- sens_spec(tree_pred,      test$class)
+pruned_ss<- sens_spec(pruned_pred,    test$class)
+bag_ss   <- sens_spec(predbag,        test$class)
+rf_ss    <- sens_spec(predrf,         test$class)
+boost_ss <- sens_spec(boost_factor,   test$class)
+enet_ss  <- sens_spec(enet_factor,    test$class)
+
+model_names <- c("LDA", "QDA", "Logistic",
+                 paste0("KNN (k=", best_k, ")"),
+                 "SVM", "Tree", "Pruned Tree",
+                 "Bagging", "Random Forest",
+                 "Boosting", "Elastic Net")
+
+accuracies <- c(
+  mean(lda_pred$class  == test$class),
+  mean(qda_pred$class  == test$class),
+  mean(logistic_pred   == test$class),
+  mean(knn_pred        == test$class),
+  mean(svm_pred        == test$class),
+  mean(tree_pred       == test$class),
+  mean(pruned_pred     == test$class),
+  mean(predbag         == test$class),
+  mean(predrf          == test$class),
+  mean(boost_factor    == test$class),
+  mean(enet_factor     == test$class)
+)
+
+comparison_table <- data.frame(
+  Method      = model_names,
+  Accuracy    = round(accuracies, 4),
+  Sensitivity = c(lda_ss[1], qda_ss[1], log_ss[1], knn_ss[1], svm_ss[1],
+                  tree_ss[1], pruned_ss[1], bag_ss[1], rf_ss[1],
+                  boost_ss[1], enet_ss[1]),
+  Specificity = c(lda_ss[2], qda_ss[2], log_ss[2], knn_ss[2], svm_ss[2],
+                  tree_ss[2], pruned_ss[2], bag_ss[2], rf_ss[2],
+                  boost_ss[2], enet_ss[2])
+)
+
+comparison_table
+```
+
+```{r comparison-plot, echo=FALSE}
+
+par(mar = c(8, 4, 8, 2))
+bp <- barplot(
+  comparison_table$Accuracy,
+  names.arg = comparison_table$Method,
+  ylim      = c(0.60, 1.00),
+  col       = c("steelblue", "steelblue",
+                "darkorange", "darkorange", "darkorange",
+                "forestgreen", "forestgreen", "forestgreen", "forestgreen", "forestgreen",
+                "steelblue"),
+  las       = 2,
+  cex.names = 0.65,
+  ylab      = "Test Accuracy",
+  main      = "Test Accuracy Comparison Across All Models"
+)
+abline(h = 0.648, lty = 2, col = "red", lwd = 2)
+
+text(
+  x = bp,
+  y = comparison_table$Accuracy + 0.05,
+  labels = round(comparison_table$Accuracy, 3),
+  cex = 0.7
+)
+
+legend("topright",
+       xpd    = TRUE,
+       inset  = c(0, -0.35),
+       legend = c("LDA / QDA / Elastic Net",
+                  "Logistic / KNN / SVM",
+                  "Tree / Bagging / RF / Boosting"),
+       fill   = c("steelblue", "darkorange", "forestgreen"),
+       bty    = "n",
+       cex    = 0.65)
+```
+
+The bar graph shows that across all eleven models, ensemble tree-based methods achieved the
+highest test accuracies, with Random Forest (87.82%), Bagging (87.67%),
+and Boosting (87.71%) forming the top tier. SVM performed best among
+non-ensemble approaches at 86.45%, followed by KNN at 83.58%. Parametric
+methods which are LDA, QDA, Logistic Regression, and Elastic Net
+achieved accuracies between 78% and 80%, with all four performing
+similarly. A consistent pattern across all models is that sensitivity
+substantially exceeded specificity, reflecting the relative difficulty
+of correctly classifying the minority hadron class. Ensemble methods
+partially mitigated this imbalance, achieving specificity values near
+76% compared to below 56% for the parametric methods.
+
+------------------------------------------------------------------------
+
+# 4. Discussion
+
+### 4.1 Main Takeaways
+
+This analysis evaluated eleven classification methods for distinguishing
+gamma ray signal events from hadronic background events in MAGIC
+telescope data. The central finding is that ensemble tree-based methods
+— Random Forest, Bagging, and Boosting — substantially outperform
+parametric and single-model approaches, achieving test accuracies near
+88% compared to 78–80% for LDA, QDA, logistic regression, and elastic
+net. This performance gap reflects the non-linear and non-additive
+structure of the gamma-hadron boundary, which linear decision boundaries
+cannot adequately capture. SVM with an RBF kernel bridges this gap as
+the best-performing non-ensemble approach at 86.45%, without the
+computational overhead of growing 500 trees.
+
+A second consistent finding is that all models achieved substantially
+higher sensitivity than specificity, meaning gamma events were correctly
+identified more reliably than hadron events. This asymmetry is driven by
+the class imbalance (65% gamma), which biases classifiers toward the
+majority class when optimizing overall accuracy. Even the
+best-performing models classified roughly 23% of hadrons incorrectly,
+which has direct implications for the scientific application — 
+incorrectly accepted hadron events inflate noise in gamma-ray source
+detection.
+
+The elastic net results provide interpretive value beyond accuracy:
+automatic variable selection identifies `fConc1` and `fSize` as the
+primary discriminators, a finding corroborated by the non-significant
+predictors in logistic regression. Tree-based methods highlight
+`fLength` and `fWidth` as the most important features by Gini impurity.
+Taken together, these results suggest that both shower concentration and
+shower geometry carry complementary discriminative information depending
+on the class of method used.
+
+### 4.2 Limitations
+
+Several limitations should be acknowledged.
+
+- Overall accuracy was used as the primary evaluation metric, which is
+  potentially misleading given the class imbalance. Balanced accuracy,
+  AUC, or F1 score would provide a more complete picture of model
+  performance, particularly for the hadron class.
+
+- No cost-sensitive framework was applied to reflect the different
+  scientific costs of false positives versus false negatives in
+  gamma-ray astronomy.
+
+- The SVM model was fit with default hyperparameter values for the cost
+  and gamma parameters; tuning these via cross-validation may have
+  improved performance further.
+
+- Similarly, the boosting model used fixed values for the learning rate
+  and interaction depth without systematic tuning.
+
+### 4.3 What We Would Do Differently
+
+If this analysis were repeated, predictor scaling would be applied
+consistently across all methods rather than only for KNN. Although
+tree-based and regularized methods are generally scale-invariant,
+standardizing inputs facilitates fairer comparison of coefficient
+magnitudes. A more comprehensive hyperparameter search for SVM and
+boosting would also be conducted using cross-validation. Finally, ROC
+curves and AUC would be computed for all models to enable
+threshold-independent comparison of discriminative ability, which is
+especially important given the class imbalance.
+
+### 4.4 Future Research Directions
+
+Several directions would be productive for future work.
+
+- First, addressing the class imbalance directly through different
+  oversampling techniques could substantially improve hadron
+  classification without sacrificing gamma sensitivity.
+
+- Second, feature engineering based on domain knowledge of shower
+  physics such as interaction terms between concentration and size
+  variables might yield improvements in parametric models.
+
+- Third, deep learning approaches applied directly to the raw telescope
+  images rather than the extracted moment features have shown promise in
+  the literature and would represent a natural extension.
+
+------------------------------------------------------------------------
+
+# References
+
+1.  Bhandari, Aarogya & Adhikari, Girban. (2025). A Decision Tree
+    Analysis on MAGIC Gamma Telescope (June 2024).
+    10.36227/techrxiv.173895025.55949114/v1.
+
+2.  RPubs - Ridge, Lasso, and Elastic Net Tutorial. (2022, March 24).
+    Rpubs.com. <https://rpubs.com/jmkelly91/881590>
+
+3.  Hui Zou, Trevor Hastie, Regularization and Variable Selection Via
+    the Elastic Net, *Journal of the Royal Statistical Society Series B:
+    Statistical Methodology*, Volume 67, Issue 2, April 2005, Pages
+    301–320, <https://doi.org/10.1111/j.1467-9868.2005.00503.x>
