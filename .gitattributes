@@ -2,3 +2,5 @@
 *.css linguist-vendored
 *.js linguist-vendored
 analysis_files/** linguist-vendored
+*.Rmd linguist-detectable=true linguist-language=R
+*.qmd linguist-detectable=true linguist-language=R
